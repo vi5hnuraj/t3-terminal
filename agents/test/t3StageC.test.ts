@@ -64,6 +64,7 @@ import {
   readRevocationReconciliation,
   reconcileFundingIntent,
   reconcileRevocation,
+  revokeLiveAgent,
   runLiveCheck,
   verifyLiveCheckActivity,
   verifyLiveGrantReadback,
@@ -1619,34 +1620,42 @@ test("H-1: duplicate approval gates and concurrent funding requests cannot doubl
   }
 });
 
-test("L-2: revocation does not create unresolved state on gate rejection, protects the verifier, and keeps ambiguity on failed persistence", async () => {
-  // Gate rejection before any T3 call.
-  {
+test("C.2.5 F-2: live revocation is disabled on every path and never marks an agent revoked", async () => {
+  // Onboarding/API path: no T3 call, no gate consumed, active -> revoke_pending, never reused:true.
+  for (const nonce of [undefined, "a".repeat(64), "gate"] as const) {
     const db = openDb(":memory:");
-    const { sdk, state } = fakeLiveSdk();
+    const { sdk, state, calls } = fakeLiveSdk();
     const deps = depsWith(db, sdk);
-    seedAgent(db, { userId: "u-revoke-gate", status: "active" });
-    await assert.rejects(
-      () => revokeAgent(deps, { userIdHash: "u-revoke-gate", approvalNonce: "a".repeat(64) }),
-      (error: unknown) => error instanceof OnboardingError && error.status === 403
-    );
+    seedAgent(db, { userId: "u-revoke-disabled", status: "active" });
+    const gate = makeGate(db, deps.now(), "revoke_agent", AGENT, VAULT, { orgDid: ORG, agentDid: AGENT });
+    const approvalNonce = nonce === "gate" ? gate.nonce : nonce;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await assert.rejects(
+        () => revokeAgent(deps, { userIdHash: "u-revoke-disabled", approvalNonce }),
+        (error: unknown) =>
+          error instanceof OnboardingError &&
+          error.status === 503 &&
+          error.extra?.reason === "live_revocation_disabled" &&
+          error.extra?.revoked === false &&
+          error.extra?.agentStatus === "revoke_pending"
+      );
+    }
     assert.equal(state.deletes, 0);
-    assert.equal(getAgentByUser(db, "u-revoke-gate")?.status, "active");
+    assert.equal(calls.includes("deleteAgent"), false);
+    assert.equal(getAgentByUser(db, "u-revoke-disabled")?.status, "revoke_pending");
+    assert.equal(getAgentByUser(db, "u-revoke-disabled")?.revoked_at, null);
+    assert.equal(getApprovalGate(db, gate.gateId)?.state, "approved");
     db.close();
   }
 
-  // Protected verifier cannot be targeted.
+  // Protected verifier cannot be targeted and is not deactivated.
   {
     const db = openDb(":memory:");
     const { sdk, state } = fakeLiveSdk();
     const deps = depsWith(db, sdk);
     seedAgent(db, { userId: "u-revoke-protected", agentDid: VERIFIER, status: "active" });
-    const gate = makeGate(db, deps.now(), "revoke_agent", VERIFIER, VAULT, {
-      orgDid: ORG,
-      agentDid: VERIFIER
-    });
     await assert.rejects(
-      () => revokeAgent(deps, { userIdHash: "u-revoke-protected", approvalNonce: gate.nonce }),
+      () => revokeAgent(deps, { userIdHash: "u-revoke-protected", approvalNonce: "a".repeat(64) }),
       (error: unknown) => error instanceof OnboardingError && error.status === 409
     );
     assert.equal(state.deletes, 0);
@@ -1654,44 +1663,143 @@ test("L-2: revocation does not create unresolved state on gate rejection, protec
     db.close();
   }
 
-  // Ambiguous T3 deletion marks revoke_pending.
-  {
+  // The live client itself refuses, whatever deleteAgent would have returned.
+  const deletionResults: unknown[] = [
+    false,
+    undefined,
+    { orgsSwept: 1 },
+    { orgsSwept: 0, edgesPurged: 0, registryRecordDeleted: false },
+    { orgsSwept: 1, edgesPurged: 1, registryRecordDeleted: true }
+  ];
+  for (const deletionResult of deletionResults) {
     const db = openDb(":memory:");
-    const { sdk, state } = fakeLiveSdk();
+    const { sdk, state, calls } = fakeLiveSdk();
+    sdk.deleteAgent = async () => {
+      calls.push("deleteAgent");
+      state.deletes += 1;
+      return deletionResult as Awaited<ReturnType<LiveT3Sdk["deleteAgent"]>>;
+    };
     const deps = depsWith(db, sdk);
-    seedAgent(db, { userId: "u-revoke-ambiguous", status: "active" });
-    state.deleteError = { httpStatus: 503, reason: "upstream_ambiguous" };
-    const gate = makeGate(db, deps.now(), "revoke_agent", AGENT, VAULT, {
-      orgDid: ORG,
-      agentDid: AGENT
-    });
+    seedAgent(db, { userId: "u-revoke-sdk", status: "revoke_pending" });
+    const gate = makeGate(db, deps.now(), "revoke_agent", AGENT, VAULT, { orgDid: ORG, agentDid: AGENT });
     await assert.rejects(
-      () => revokeAgent(deps, { userIdHash: "u-revoke-ambiguous", approvalNonce: gate.nonce }),
-      (error: unknown) => error instanceof OnboardingError && error.status === 502
+      () => deps.t3.revokeAgent({ agentDid: AGENT, approvalNonce: gate.nonce }),
+      (error: unknown) => (error as { reason?: string }).reason === "live_revocation_disabled"
     );
+    await assert.rejects(
+      () => revokeAgent(deps, { userIdHash: "u-revoke-sdk", approvalNonce: gate.nonce }),
+      (error: unknown) => error instanceof OnboardingError && error.extra?.agentStatus === "revoke_pending"
+    );
+    assert.equal(state.deletes, 0);
     assert.equal(getAgentByDid(db, AGENT)?.status, "revoke_pending");
+    assert.equal(getApprovalGate(db, gate.gateId)?.state, "approved");
     db.close();
   }
 
-  // T3 deletion succeeds but local persistence fails: keep an unresolved state.
+  // CLI/operator path.
   {
     const db = openDb(":memory:");
     const { sdk, state } = fakeLiveSdk();
     const deps = depsWith(db, sdk);
-    seedAgent(db, { userId: "u-revoke-persist", status: "active" });
-    db.exec(
-      "CREATE TRIGGER fail_revoked_state BEFORE UPDATE ON agents WHEN NEW.status = 'revoked' BEGIN SELECT RAISE(ABORT, 'simulated db failure'); END"
-    );
-    const gate = makeGate(db, deps.now(), "revoke_agent", AGENT, VAULT, {
-      orgDid: ORG,
-      agentDid: AGENT
-    });
+    seedAgent(db, { userId: "u-revoke-cli", status: "active" });
+    const gate = makeGate(db, deps.now(), "revoke_agent", AGENT, VAULT, { orgDid: ORG, agentDid: AGENT });
     await assert.rejects(
-      () => revokeAgent(deps, { userIdHash: "u-revoke-persist", approvalNonce: gate.nonce }),
-      (error: unknown) => error instanceof OnboardingError && error.status === 503
+      () => revokeLiveAgent(deps, { agentDid: AGENT, approvalNonce: gate.nonce }),
+      (error: unknown) => error instanceof PilotStopError && error.code === "live_revocation_disabled"
     );
-    assert.equal(state.deletes, 1);
+    assert.equal(state.deletes, 0);
+    assert.equal(getAgentByDid(db, AGENT)?.status, "active");
+    db.close();
+  }
+});
+
+test("C.2.5 F-2: live HTTP /agent/revoke is disabled and returns no alreadyRevoked claim", async () => {
+  const db = openDb(":memory:");
+  const { sdk, state } = fakeLiveSdk();
+  const now = () => CLOCK;
+  const client = createLiveT3Client({ db, config: liveConfig, now, sdk });
+  const account = privateKeyToAccount(
+    "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d"
+  );
+  const save = { ...process.env };
+  try {
+    process.env.T3_TERMINAL_T3_BACKEND = "mock";
+    process.env.T3_TERMINAL_T3_TENANT_DID = TENANT;
+    process.env.T3_TERMINAL_T3_ORG_DID = ORG;
+    process.env.T3_TERMINAL_T3_VAULT_CONTRACT = VAULT;
+    process.env.T3_TERMINAL_T3_VAULT_VERSION = "0.1.0";
+    process.env.T3_TERMINAL_T3_LIVE_ENABLED = "1";
+    process.env.T3_TERMINAL_T3_LIVE_PILOT_WALLET = account.address.toLowerCase();
+    process.env.T3_TERMINAL_AGENT_CHECK_RESERVE_BASE_UNITS = "2000000";
+    const origin = "http://127.0.0.1:5173";
+    const app = createDemoApp({
+      config: {
+        environment: "local-test",
+        cookieSecure: false,
+        domain: "localhost:8788",
+        uri: "http://localhost:8788",
+        allowedChainIds: [5_042_002],
+        allowedOrigins: [origin],
+        t3Backend: "live",
+        onboarding: { livePilotEnabled: true, protectedAgentDids: [VERIFIER] }
+      },
+      db,
+      t3: client,
+      encryptionKey: TEST_KEY,
+      now
+    });
+    const nonceResponse = await app.request("/auth/nonce", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ address: account.address, chainId: 5_042_002 })
+    });
+    const nonce = (await nonceResponse.json()) as { message: string };
+    const signature = await account.signMessage({ message: nonce.message });
+    const verified = await app.request("/auth/verify", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ address: account.address, signature })
+    });
+    const session = (await verified.json()) as { user: { id: string }; csrfToken: string };
+    const cookie = (verified.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    runSql(
+      db,
+      "INSERT INTO agents (agent_did, user_id, org_did, key_id, api_key_ciphertext, key_enc_version, status, label, created_at, revoked_at, t3_backend, funded_base_units) VALUES (?,?,?,?,?,?,?,?,?,NULL,?,0)",
+      AGENT,
+      session.user.id,
+      ORG,
+      "key-id",
+      encryptSecret("agent-secret-key", KEY),
+      "v1",
+      "active",
+      "label:http",
+      new Date(CLOCK).toISOString(),
+      "live"
+    );
+    const gate = makeGate(db, now(), "revoke_agent", AGENT, VAULT, { orgDid: ORG, agentDid: AGENT });
+    for (const approval of [undefined, gate.nonce]) {
+      const response = await app.request("/agent/revoke", {
+        method: "POST",
+        headers: {
+          cookie,
+          "content-type": "application/json",
+          "x-csrf-token": session.csrfToken,
+          ...(approval ? { "x-t3-approval-nonce": approval } : {})
+        }
+      });
+      assert.equal(response.status, 503);
+      const body = (await response.json()) as Record<string, unknown>;
+      assert.equal(body.reason, "live_revocation_disabled");
+      assert.equal(body.revoked, false);
+      assert.equal(body.agentStatus, "revoke_pending");
+      assert.equal("alreadyRevoked" in body, false);
+      assert.equal("reused" in body, false);
+    }
+    assert.equal(state.deletes, 0);
     assert.equal(getAgentByDid(db, AGENT)?.status, "revoke_pending");
+    assert.equal(getApprovalGate(db, gate.gateId)?.state, "approved");
+  } finally {
+    process.env = save;
     db.close();
   }
 });
@@ -2528,7 +2636,7 @@ test("migration v2 to current preserves data and upgrades funding states; failed
   ).run(AGENT, "legacy-user", ORG, "key", "cipher", "v1", "active", "legacy", nowIso, "live");
   const applied = migrate(raw);
   assert.equal(applied, SCHEMA_VERSION);
-  assert.equal(SCHEMA_VERSION, 4);
+  assert.equal(SCHEMA_VERSION, 5);
   const user = raw.prepare("SELECT id FROM users WHERE id = 'legacy-user'").get() as { id: string } | undefined;
   const agent = raw.prepare("SELECT agent_did, funded_base_units FROM agents WHERE agent_did = ?").get(AGENT) as
     | { agent_did: string; funded_base_units: number }
@@ -2946,4 +3054,251 @@ test("C.2.3: activity page sequence order, duplicates, and clock skew are reject
     );
   }
   db.close();
+});
+
+// ---------------------------------------------------------------------------
+// Stage C.2.5 regression tests (F-1, F-3, F-4). All T3 calls are faked.
+// ---------------------------------------------------------------------------
+
+function seedDeniedProbesWithoutActivity(db: ReturnType<typeof openDb>, agentDid: string) {
+  for (const functionName of ["store", "forget"] as const) {
+    runSql(
+      db,
+      "INSERT INTO t3_probe_results (id, agent_did, function_name, outcome, http_status, reason, activity_verified, approval_gate_id, operation_id, created_at) VALUES (?,?,?,?,?,?,0,?,?,?)",
+      randomUUID(),
+      agentDid,
+      functionName,
+      "confirmed_denied",
+      403,
+      "function_not_delegated",
+      `seed-gate-${functionName}`,
+      `seed-op-${functionName}`,
+      new Date(CLOCK).toISOString()
+    );
+  }
+}
+
+test("C.2.5 F-1: two SQLite connections racing past the precheck reserve funding exactly once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "t3-terminal-c25-race-"));
+  const path = join(dir, "t3-terminal.sqlite");
+  const db1 = openDb(path);
+  const db2 = openDb(path);
+  try {
+    const shared = fakeLiveSdk();
+    shared.state.fundDelayMs = 25;
+    const deps1 = depsWith(db1, shared.sdk);
+    const deps2 = depsWith(db2, shared.sdk);
+    seedAgent(db1, { userId: "u-c25-race", status: "active", funded: 0 });
+    seedVerifiedProbes(db1, AGENT);
+    const g1 = fundGateFor(db1, deps1.now(), AGENT, 2_000_000);
+    const g2 = fundGateFor(db2, deps2.now(), AGENT, 2_000_000);
+    // Both prechecks pass before either reservation exists.
+    const results = await Promise.allSettled([
+      fundLiveAgent(deps1, { agentDid: AGENT, amountBaseUnits: 2_000_000, approvalNonce: g1.nonce }),
+      fundLiveAgent(deps2, { agentDid: AGENT, amountBaseUnits: 2_000_000, approvalNonce: g2.nonce })
+    ]);
+    assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+    assert.equal(shared.state.funds, 1);
+    assert.equal(shared.calls.filter((call) => call === "fundAgent").length, 1);
+    const intents = listFundingIntents(db2);
+    assert.equal(intents.length, 1);
+    assert.equal(intents[0]?.status, "completed");
+  } finally {
+    db1.close();
+    db2.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test("C.2.5 F-1: a precheck that passed before another process completed funding cannot submit a second transfer", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "t3-terminal-c25-stale-"));
+  const path = join(dir, "t3-terminal.sqlite");
+  const db1 = openDb(path);
+  const db2 = openDb(path);
+  try {
+    const shared = fakeLiveSdk();
+    const deps1 = depsWith(db1, shared.sdk);
+    const deps2 = depsWith(db2, shared.sdk);
+    seedAgent(db1, { userId: "u-c25-stale", status: "active", funded: 0 });
+    seedVerifiedProbes(db1, AGENT);
+    const g2 = fundGateFor(db2, deps2.now(), AGENT, 2_000_000);
+    // Process A completes funding end to end.
+    const funded = await fundLiveAgent(deps1, {
+      agentDid: AGENT,
+      amountBaseUnits: 2_000_000,
+      approvalNonce: fundGateFor(db1, deps1.now(), AGENT, 2_000_000).nonce
+    });
+    assert.equal(funded.ledgerVerification, "unverified");
+    // Process B already passed its precheck: call the live client directly.
+    await assert.rejects(
+      () => deps2.t3.fundAgent!({ agentDid: AGENT, amountBaseUnits: 2_000_000, fromOrg: ORG, approvalNonce: g2.nonce }),
+      (error: unknown) => (error as { reason?: string }).reason === "funding_intent_unresolved"
+    );
+    assert.equal(shared.state.funds, 1);
+    // The failed reservation rolled back: B's gate is unconsumed and no second intent exists.
+    assert.equal(getApprovalGate(db2, g2.gateId)?.state, "approved");
+    assert.equal(listFundingIntents(db2).length, 1);
+    // A completed intent also blocks even if the local balance were reset.
+    runSql(db2, "UPDATE agents SET funded_base_units = 0 WHERE agent_did = ?", AGENT);
+    await assert.rejects(
+      () => deps2.t3.fundAgent!({ agentDid: AGENT, amountBaseUnits: 2_000_000, fromOrg: ORG, approvalNonce: g2.nonce }),
+      (error: unknown) => /completed/.test((error as Error).message)
+    );
+    // The database itself refuses a second non-failed intent.
+    assert.throws(() =>
+      runSql(
+        db2,
+        "INSERT INTO t3_funding_intents (id, agent_did, amount_base_units, approval_gate_id, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+        "manual-dup",
+        AGENT,
+        2_000_000,
+        "manual-gate",
+        "intent_created",
+        new Date(CLOCK).toISOString(),
+        new Date(CLOCK).toISOString()
+      )
+    );
+    assert.equal(shared.state.funds, 1);
+  } finally {
+    db1.close();
+    db2.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test("C.2.5 F-1: interruption before or after T3 submission leaves a non-retryable intent that survives restart", async () => {
+  for (const interruption of ["before_submit", "after_submit"] as const) {
+    const dir = mkdtempSync(join(tmpdir(), `t3-terminal-c25-${interruption}-`));
+    const path = join(dir, "t3-terminal.sqlite");
+    try {
+      const db1 = openDb(path);
+      const first = fakeLiveSdk();
+      const deps1 = depsWith(db1, first.sdk);
+      seedAgent(db1, { userId: `u-c25-${interruption}`, status: "active", funded: 0 });
+      seedVerifiedProbes(db1, AGENT);
+      if (interruption === "before_submit") {
+        // Crash between reservation and the T3 call: the submit transition never commits.
+        db1.exec(
+          "CREATE TRIGGER c25_crash_before_submit BEFORE UPDATE ON t3_funding_intents WHEN NEW.status = 'submitted' BEGIN SELECT RAISE(ABORT, 'simulated crash'); END"
+        );
+      } else {
+        // Crash after submission: T3 call outcome never returns.
+        first.state.fundError = { message: "process killed mid-request" };
+      }
+      await assert.rejects(() =>
+        fundLiveAgent(deps1, {
+          agentDid: AGENT,
+          amountBaseUnits: 2_000_000,
+          approvalNonce: fundGateFor(db1, deps1.now(), AGENT, 2_000_000).nonce
+        })
+      );
+      const expected = interruption === "before_submit" ? "intent_created" : "ambiguous";
+      assert.equal(listFundingIntents(db1)[0]?.status, expected);
+      assert.equal(first.state.funds, 0);
+      assert.equal(
+        first.calls.filter((call) => call === "fundAgent").length,
+        interruption === "before_submit" ? 0 : 1
+      );
+      db1.close();
+
+      // Restart with a fresh connection and a healthy SDK.
+      const db2 = openDb(path);
+      const second = fakeLiveSdk();
+      const deps2 = depsWith(db2, second.sdk);
+      assert.equal(listFundingIntents(db2)[0]?.status, expected);
+      await assert.rejects(
+        () =>
+          fundLiveAgent(deps2, {
+            agentDid: AGENT,
+            amountBaseUnits: 2_000_000,
+            approvalNonce: fundGateFor(db2, deps2.now(), AGENT, 2_000_000).nonce
+          }),
+        (error: unknown) => error instanceof PilotStopError && error.code === "funding_prerequisite_missing"
+      );
+      // Bypassing the precheck still cannot reserve: no T3 call is made.
+      await assert.rejects(
+        () =>
+          deps2.t3.fundAgent!({
+            agentDid: AGENT,
+            amountBaseUnits: 2_000_000,
+            fromOrg: ORG,
+            approvalNonce: fundGateFor(db2, deps2.now(), AGENT, 2_000_000).nonce
+          }),
+        (error: unknown) => (error as { reason?: string }).reason === "funding_intent_unresolved"
+      );
+      assert.equal(second.calls.includes("fundAgent"), false);
+      assert.equal(second.state.funds, 0);
+      assert.equal(listFundingIntents(db2).length, 1);
+      db2.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  }
+});
+
+test("C.2.5 F-1: no T3 call when the reservation is refused for agent state", async () => {
+  for (const seed of [
+    { status: "revoke_pending" as const, funded: 0 },
+    { status: "active" as const, funded: 2_000_000 },
+    { status: "active" as const, funded: 0, backend: "mock" as const }
+  ]) {
+    const db = openDb(":memory:");
+    const { sdk, state, calls } = fakeLiveSdk();
+    const deps = depsWith(db, sdk);
+    seedAgent(db, { userId: "u-c25-refused", ...seed });
+    const gate = fundGateFor(db, deps.now(), AGENT, 2_000_000);
+    await assert.rejects(
+      () => deps.t3.fundAgent!({ agentDid: AGENT, amountBaseUnits: 2_000_000, fromOrg: ORG, approvalNonce: gate.nonce }),
+      (error: unknown) => (error as { reason?: string }).reason === "funding_intent_unresolved"
+    );
+    assert.equal(calls.includes("fundAgent"), false);
+    assert.equal(state.funds, 0);
+    assert.equal(listFundingIntents(db).length, 0);
+    assert.equal(getApprovalGate(db, gate.gateId)?.state, "approved");
+    db.close();
+  }
+});
+
+test("C.2.5 F-3: activity verification is not a funding prerequisite; a direct 403 denial still is", async () => {
+  // Confirmed denials with activity_verified = 0 are enough.
+  {
+    const db = openDb(":memory:");
+    const { sdk, state } = fakeLiveSdk();
+    const deps = depsWith(db, sdk);
+    seedAgent(db, { userId: "u-c25-activity", status: "active", funded: 0 });
+    seedDeniedProbesWithoutActivity(db, AGENT);
+    const funded = await fundLiveAgent(deps, {
+      agentDid: AGENT,
+      amountBaseUnits: 2_000_000,
+      approvalNonce: fundGateFor(db, deps.now(), AGENT, 2_000_000).nonce
+    });
+    assert.equal(state.funds, 1);
+    assert.equal(state.activityReads, 0);
+    // F-4: SDK success is recorded as unverified, never as a verified ledger transfer.
+    assert.equal(funded.ledgerVerification, "unverified");
+    const auditRow = getRow<{ details_json: string }>(
+      db,
+      "SELECT details_json FROM audit_log WHERE action = 'agent_funded' ORDER BY rowid DESC LIMIT 1"
+    );
+    assert.match(auditRow?.details_json ?? "", /"ledgerVerification":"unverified"/);
+    db.close();
+  }
+  // Without a confirmed denial, funding stays blocked.
+  {
+    const db = openDb(":memory:");
+    const { sdk, state } = fakeLiveSdk();
+    const deps = depsWith(db, sdk);
+    seedAgent(db, { userId: "u-c25-nodenial", status: "active", funded: 0 });
+    await assert.rejects(
+      () =>
+        fundLiveAgent(deps, {
+          agentDid: AGENT,
+          amountBaseUnits: 2_000_000,
+          approvalNonce: fundGateFor(db, deps.now(), AGENT, 2_000_000).nonce
+        }),
+      (error: unknown) => error instanceof PilotStopError && error.code === "funding_prerequisite_missing"
+    );
+    assert.equal(state.funds, 0);
+    db.close();
+  }
 });
