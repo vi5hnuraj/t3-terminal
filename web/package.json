@@ -1,0 +1,26 @@
+{
+  "name": "@t3-terminal/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "pnpm --filter @t3-terminal/sdk build && tsc -p tsconfig.json && vite build",
+    "test": "pnpm --filter @t3-terminal/sdk build && tsx test/*.test.ts",
+    "typecheck": "pnpm --filter @t3-terminal/sdk build && tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@t3-terminal/sdk": "workspace:*",
+    "@tailwindcss/vite": "4.3.1",
+    "@vitejs/plugin-react": "6.0.2",
+    "lucide-react": "1.18.0",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "vite": "8.0.16",
+    "viem": "2.52.2"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3"
+  }
+}
