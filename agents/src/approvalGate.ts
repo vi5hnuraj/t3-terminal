@@ -176,11 +176,38 @@ export function consumeApprovalGate(
   if (!input.nonce || !/^[0-9a-f]{64}$/.test(input.nonce)) {
     throw new ApprovalGateError("invalid_gate", "approval nonce is required");
   }
+  const outcome = tx<ConsumeApprovalGateOutcome>(db, () => consumeApprovalGateInTransaction(db, input));
+  if (!outcome.ok) throw outcome.error;
+  return { gateId: outcome.gateId, operation: outcome.operation };
+}
+
+export type ConsumeApprovalGateOutcome =
+  | { ok: true; gateId: string; operation: LiveOperation }
+  | { ok: false; error: ApprovalGateError };
+
+/**
+ * Consume a gate inside a transaction the caller already holds (BEGIN
+ * IMMEDIATE). Lets a caller bind gate consumption and its own reservation
+ * writes into one atomic commit. A failed outcome may carry an expired-state
+ * update that the caller should commit.
+ */
+export function consumeApprovalGateInTransaction(
+  db: DatabaseSync,
+  input: {
+    nonce: string | undefined;
+    operation: string;
+    targetDid: string;
+    contract: string;
+    params: unknown;
+    now: number;
+  }
+): ConsumeApprovalGateOutcome {
+  assertOperation(input.operation);
+  if (!input.nonce || !/^[0-9a-f]{64}$/.test(input.nonce)) {
+    return { ok: false, error: new ApprovalGateError("invalid_gate", "approval nonce is required") };
+  }
   const hash = paramsHash(input.params);
-  type ConsumeOutcome =
-    | { ok: true; gateId: string; operation: LiveOperation }
-    | { ok: false; error: ApprovalGateError };
-  const outcome = tx<ConsumeOutcome>(db, () => {
+  {
     const row = getRow<ApprovalGateRow>(
       db,
       "SELECT * FROM t3_approval_gates WHERE nonce_hash = ?",
@@ -220,9 +247,7 @@ export function consumeApprovalGate(
       return { ok: false, error: new ApprovalGateError("gate_already_used", "approval gate was already used") };
     }
     return { ok: true, gateId: row.id, operation: row.operation };
-  });
-  if (!outcome.ok) throw outcome.error;
-  return { gateId: outcome.gateId, operation: outcome.operation };
+  }
 }
 
 /**

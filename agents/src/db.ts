@@ -335,6 +335,18 @@ CREATE TABLE t3_reconciliation_reads (
 );
 CREATE INDEX idx_t3_reconciliation_reads_agent ON t3_reconciliation_reads (kind, agent_did, created_at);
 `
+  },
+  {
+    // Stage C.2.5 F-1: a completed funding intent also blocks any further
+    // intent for the agent. Only a safely cancelled ('failed') intent permits
+    // another attempt. Enforced by SQLite across processes, not by a mutex.
+    version: 5,
+    sql: `
+DROP INDEX idx_t3_funding_intents_active;
+CREATE UNIQUE INDEX idx_t3_funding_intents_active
+  ON t3_funding_intents (agent_did)
+  WHERE status IN ('intent_created', 'submitted', 'ambiguous', 'succeeded', 'completed');
+`
   }
 ];
 

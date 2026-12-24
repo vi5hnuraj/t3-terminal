@@ -8,10 +8,11 @@ import {
 } from "@t3-terminal/t3";
 import {
   consumeApprovalGate,
+  consumeApprovalGateInTransaction,
   paramsHash,
   type LiveOperation
 } from "./approvalGate.js";
-import { runSql, tx } from "./db.js";
+import { getRow, runSql, tx } from "./db.js";
 import {
   buildCheckGrant,
   VAULT_GRANT_VERSION_REQ,
@@ -25,6 +26,38 @@ import {
   type T3ClientError,
   type T3LiveProbeResult
 } from "./t3Client.js";
+
+class FundingReservationRefused extends Error {}
+
+/**
+ * Funding eligibility checked inside the reservation transaction. Returns a
+ * refusal message, or null when the agent may be funded. Activity logs are
+ * never consulted: they are correlation evidence only.
+ */
+export function fundingReservationRefusal(db: DatabaseSync, agentDid: string): string | null {
+  const agent = getRow<{ status: string; funded_base_units: number; t3_backend: string }>(
+    db,
+    "SELECT status, funded_base_units, t3_backend FROM agents WHERE agent_did = ?",
+    agentDid
+  );
+  if (!agent) return "funding reservation refused: no local agent record";
+  if (agent.t3_backend !== "live") return "funding reservation refused: agent is not a live T3 agent";
+  if (agent.status !== "active") {
+    return `funding reservation refused: agent status is ${agent.status}, not active`;
+  }
+  if (Number(agent.funded_base_units ?? 0) !== 0) {
+    return "funding reservation refused: agent is already recorded as funded";
+  }
+  const existing = getRow<{ id: string; status: string }>(
+    db,
+    "SELECT id, status FROM t3_funding_intents WHERE agent_did = ? AND status <> 'failed' ORDER BY rowid DESC LIMIT 1",
+    agentDid
+  );
+  if (existing) {
+    return `funding reservation refused: funding intent ${existing.id} is ${existing.status}; completed or unresolved funding blocks another attempt`;
+  }
+  return null;
+}
 
 export type LiveT3ClientConfig = {
   tenantDid: string;
@@ -853,24 +886,45 @@ export function createLiveT3Client(options: LiveT3ClientOptions): T3Client {
         amountBaseUnits: input.amountBaseUnits,
         fromOrg: config.orgDid
       });
-      const consumed = gate({
-        nonce: input.approvalNonce,
-        operation: "fund_agent",
-        targetDid: input.agentDid,
-        contract: config.vaultContract,
-        params
-      });
+      if (!input.approvalNonce) {
+        throw liveClientError("approval nonce is required for a live T3 call", "approval_gate_required");
+      }
       const opId = randomUUID();
       const intentId = randomUUID();
       const createdAt = new Date(now()).toISOString();
+      // F-1 (Stage C.2.5): one BEGIN IMMEDIATE transaction consumes the gate,
+      // re-checks the agent's funded balance and every existing intent, and
+      // inserts the new intent. SQLite serializes writers across connections
+      // and processes, so two competing funders cannot both reserve. A
+      // completed intent blocks forever; only a safely cancelled ('failed')
+      // intent permits a new attempt. No in-memory mutex is relied on.
+      type Reservation =
+        | { ok: true; gateId: string }
+        | { ok: false; kind: "gate"; message: string }
+        | { ok: false; kind: "reservation"; message: string };
+      let reservation: Reservation;
       try {
-        tx(db, () => {
+        reservation = tx<Reservation>(db, () => {
+          const consumedGate = consumeApprovalGateInTransaction(db, {
+            nonce: input.approvalNonce,
+            operation: "fund_agent",
+            targetDid: input.agentDid,
+            contract: config.vaultContract,
+            params,
+            now: now()
+          });
+          if (!consumedGate.ok) {
+            // Commit only the gate's own expired-state update, if any.
+            return { ok: false, kind: "gate", message: consumedGate.error.message };
+          }
+          const refusal = fundingReservationRefusal(db, input.agentDid);
+          if (refusal) throw new FundingReservationRefused(refusal);
           insertOperation({
             id: opId,
             operation: "fund_agent",
             targetDid: input.agentDid,
             contract: config.vaultContract,
-            gateId: consumed.gateId,
+            gateId: consumedGate.gateId,
             params,
             agentDid: input.agentDid
           });
@@ -880,19 +934,35 @@ export function createLiveT3Client(options: LiveT3ClientOptions): T3Client {
             intentId,
             input.agentDid,
             input.amountBaseUnits,
-            consumed.gateId,
+            consumedGate.gateId,
             "intent_created",
             createdAt,
             createdAt
           );
+          return { ok: true, gateId: consumedGate.gateId };
         });
-      } catch {
+      } catch (error) {
+        // Rolled back: the gate stays unconsumed and no intent exists.
+        reservation = {
+          ok: false,
+          kind: "reservation",
+          message:
+            error instanceof FundingReservationRefused
+              ? error.message
+              : "funding reservation failed: an existing funding intent blocks another attempt for this agent"
+        };
+      }
+      if (!reservation.ok) {
+        if (reservation.kind === "gate") {
+          throw liveClientError(reservation.message, "approval_gate_rejected", 403);
+        }
         throw liveClientError(
-          "an unresolved funding intent already exists for this agent; operator reconciliation is required before another attempt",
+          `${reservation.message}; no T3 call was made`,
           "funding_intent_unresolved",
           409
         );
       }
+      const consumed = { gateId: reservation.gateId };
       // Persist the submitted transition before the external call. A crash
       // before this commit leaves a safely cancellable intent; a crash after it
       // is treated as potentially submitted and needs gated reconciliation.
