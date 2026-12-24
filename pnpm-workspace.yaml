@@ -1,0 +1,34 @@
+packages:
+  - "agents"
+  - "cre"
+  - "ens"
+  - "erc8004"
+  - "mcp"
+  - "sdk"
+  - "t3"
+  - "web"
+  - "x402-mw"
+allowBuilds:
+  esbuild: true
+minimumReleaseAgeExclude:
+  - '@x402/core@2.15.0'
+  - '@x402/evm@2.15.0'
+  - '@x402/extensions@2.15.0'
+  - '@x402/hono@2.15.0'
+  - '@tailwindcss/node@4.3.1'
+  - '@tailwindcss/oxide-android-arm64@4.3.1'
+  - '@tailwindcss/oxide-darwin-arm64@4.3.1'
+  - '@tailwindcss/oxide-darwin-x64@4.3.1'
+  - '@tailwindcss/oxide-freebsd-x64@4.3.1'
+  - '@tailwindcss/oxide-linux-arm-gnueabihf@4.3.1'
+  - '@tailwindcss/oxide-linux-arm64-gnu@4.3.1'
+  - '@tailwindcss/oxide-linux-arm64-musl@4.3.1'
+  - '@tailwindcss/oxide-linux-x64-gnu@4.3.1'
+  - '@tailwindcss/oxide-linux-x64-musl@4.3.1'
+  - '@tailwindcss/oxide-wasm32-wasi@4.3.1'
+  - '@tailwindcss/oxide-win32-arm64-msvc@4.3.1'
+  - '@tailwindcss/oxide-win32-x64-msvc@4.3.1'
+  - '@tailwindcss/oxide@4.3.1'
+  - '@tailwindcss/vite@4.3.1'
+  - lucide-react@1.18.0
+  - tailwindcss@4.3.1

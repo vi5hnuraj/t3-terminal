@@ -1,0 +1,9 @@
+staging-settings:
+  rpcs:
+    - chain-name: arc-testnet
+      url: ${ARC_RPC_URL}
+
+production-settings:
+  rpcs:
+    - chain-name: arc-testnet
+      url: ${ARC_RPC_URL}

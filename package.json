@@ -1,0 +1,34 @@
+{
+  "name": "t3-terminal",
+  "private": true,
+  "packageManager": "pnpm@11.5.2",
+  "type": "module",
+  "scripts": {
+    "build": "pnpm -r build",
+    "demo:attester": "pnpm --filter @t3-terminal/cre attester",
+    "demo:chain:bad": "pnpm --filter @t3-terminal/agents chain-demo bad",
+    "demo:chain:honest": "pnpm --filter @t3-terminal/agents chain-demo honest",
+    "demo:local:bad": "pnpm --filter @t3-terminal/agents local-demo bad",
+    "demo:local:honest": "pnpm --filter @t3-terminal/agents local-demo honest",
+    "demo:live:agent": "pnpm --filter @t3-terminal/agents live-agent-demo",
+    "demo:live:bad": "pnpm --filter @t3-terminal/agents live-demo bad",
+    "demo:live:honest": "pnpm --filter @t3-terminal/agents live-demo honest",
+    "demo:seller": "pnpm --filter @t3-terminal/agents seller",
+    "demo:web-api": "pnpm --filter @t3-terminal/agents web-api",
+    "ens:register": "pnpm --filter @t3-terminal/agents ens:register",
+    "cre:check": "pnpm cre:compile && ARC_RPC_URL=${ARC_RPC_URL:-https://rpc.testnet.arc.network} cre workflow hash cre -T staging-settings --config config.example.json --public_key 0x1111111111111111111111111111111111111111 --wasm dist/workflow.wasm --non-interactive",
+    "cre:compile": "pnpm --filter @t3-terminal/cre workflow:compile",
+    "dev:web": "pnpm --filter @t3-terminal/web dev",
+    "identity:register": "pnpm --filter @t3-terminal/agents identity:register",
+    "live:check": "pnpm --filter @t3-terminal/agents live:check",
+    "principal:register:buyer": "pnpm --filter @t3-terminal/agents principal:register buyer",
+    "principal:register:seller": "pnpm --filter @t3-terminal/agents principal:register seller",
+    "typecheck": "pnpm -r typecheck",
+    "test": "forge test && pnpm -r --if-present test"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3"
+  }
+}
