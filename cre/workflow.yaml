@@ -1,0 +1,17 @@
+staging-settings:
+  user-workflow:
+    workflow-name: "t3-terminal-dispute-attester-staging"
+    deployment-registry: "private"
+  workflow-artifacts:
+    workflow-path: "./src/workflow.ts"
+    config-path: "./config.json"
+    secrets-path: "./secrets.yaml"
+
+production-settings:
+  user-workflow:
+    workflow-name: "t3-terminal-dispute-attester"
+    deployment-registry: "private"
+  workflow-artifacts:
+    workflow-path: "./src/workflow.ts"
+    config-path: "./config.json"
+    secrets-path: "./secrets.yaml"

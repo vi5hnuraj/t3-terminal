@@ -1,0 +1,8 @@
+{
+  "escrowAddress": "0x000000000000000000000000000000000000C1A0",
+  "verifierAddress": "0x000000000000000000000000000000000000C0DE",
+  "attesterUrl": "https://replace-me.example/t3-terminal/evaluate",
+  "evidenceBaseUrl": "https://replace-me.example",
+  "owner": "",
+  "secretNamespace": "main"
+}
