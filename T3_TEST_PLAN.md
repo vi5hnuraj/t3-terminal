@@ -398,3 +398,36 @@ Generated output inspection: `t3/dist` contains no `LiveOnboardingT3`, no gated 
 | Activity verification | Unverified |
 
 No live T3 operation is approved.
+
+## 8. Stage C.2.5 remediation results (2026-12-24; all T3 calls mocked)
+
+Stage C.2.5 fixes the Stage C.2.4 audit findings F-1 to F-4 (`T3_SECURITY_REVIEW.md` Section 21). New tests live in `agents/test/t3StageC.test.ts`:
+
+| Test | Covers |
+|---|---|
+| `C.2.5 F-1: two SQLite connections racing past the precheck reserve funding exactly once` | Two independent connections on one database file; exactly one `fundAgent` call; one `completed` intent. |
+| `C.2.5 F-1: a precheck that passed before another process completed funding cannot submit a second transfer` | The exact audit race; completed funding blocks a later attempt; the database refuses a second non-failed intent; refused gate stays unconsumed. |
+| `C.2.5 F-1: interruption before or after T3 submission leaves a non-retryable intent that survives restart` | Crash between reservation and the T3 call (`intent_created`); crash after submission (`ambiguous`); restart preserves both; no further T3 call. |
+| `C.2.5 F-1: no T3 call when the reservation is refused for agent state` | `revoke_pending`, already funded, and non-live agents are refused with no T3 call. |
+| `C.2.5 F-2: live revocation is disabled on every path and never marks an agent revoked` | Onboarding, live client, and CLI paths; `deleteAgent` results `false`, `undefined`, partial, `registryRecordDeleted` false/true; protected verifier; gate never consumed. |
+| `C.2.5 F-2: live HTTP /agent/revoke is disabled and returns no alreadyRevoked claim` | The API route returns 503 `live_revocation_disabled`, `revoked: false`, no `reused`/`alreadyRevoked`. |
+| `C.2.5 F-3: activity verification is not a funding prerequisite; a direct 403 denial still is` | Funding with `activity_verified = 0`; no activity read; `ledgerVerification: "unverified"` in response and audit (F-4). |
+
+The previous `L-2` revocation test asserted that a resolved live deletion marked the agent revoked. That behaviour is now forbidden, so the test was replaced by the two F-2 tests above rather than weakened. The migration test now expects schema version 5.
+
+Commands: `forge test`, `pnpm build`, `pnpm typecheck`, `pnpm -r --if-present test`. The demo API harness left its second SQLite connection open, which failed 24 tests on Windows with `EBUSY`; it now closes that connection, with no assertion changed. Two demo API tests that assert POSIX mode 600 still fail on Windows, because Windows does not enforce mode bits. They are left failing rather than skipped: the limitation is real there.
+
+Results on Windows 11, Node 22, pnpm 11.5.2 (2026-12-24): workspace **138 of 140 pass** (agents 75/77, sdk 21, cre 13, t3 10, ens 5, web 5, x402-mw 5, erc8004 3, mcp 1); the 2 failures are the POSIX mode tests above. Foundry 21/21. `pnpm build` and `pnpm typecheck` exit 0. This stage was not run on Linux.
+
+### 8.1 Readiness decisions
+
+| Operation | Decision |
+|---|---|
+| Agent creation | Unverified |
+| Agent funding | Unverified (do not approve) |
+| Delegation | Unverified |
+| Vault check | Unverified |
+| Agent revocation | Disabled |
+| Activity verification | Unverified, correlation only |
+
+No live T3 operation is approved. No live T3 or external operation occurred in Stage C.2.5.

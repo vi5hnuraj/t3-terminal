@@ -575,3 +575,53 @@ No live T3 behavior was verified. Real SDK wire payloads, live funding ledger st
 | Activity verification | Unverified | Sequence and window checks are local; timestamps can skew and there is no operation id. Use as correlation only. |
 
 No live operation is approved. Any future live pilot needs a new independent review and explicit per-operation approval.
+
+## 21. Stage C.2.4 audit and Stage C.2.5 remediation (2026-12-24)
+
+Stage C.2.4 was an independent read-only audit of Stage C.2.3. It found one critical and one high issue that Stage C.2.3 missed, plus two medium documentation and eligibility issues. Stage C.2.5 fixes them in local code and mocked SQLite tests only. **No T3 network/API call, admin session, credit use, agent creation, funding, delegation, invocation, deletion, Arc, CRE, mainnet, or deployment operation happened in Stage C.2.5.** The approval gates, package cleanup, quickstart guard, and the other Stage C.2.3 fail-closed changes passed the C.2.4 inspection and are unchanged.
+
+| ID | Severity | Finding | Status | Evidence |
+|---|---|---|---|---|
+| F-1 | Critical | Two processes could both pass the funding precheck; after one completed funding (intent `completed`, outside the unique index), the other could insert a fresh intent and submit a second transfer. | **Fixed** | `agents/src/t3LiveClient.ts:40` `fundingReservationRefusal` and `:905-950` single `BEGIN IMMEDIATE` reservation; `agents/src/approvalGate.ts:194` `consumeApprovalGateInTransaction`; `agents/src/db.ts:343` migration v5. |
+| F-2 | High | Live `/agent/revoke` marked an agent `revoked` whenever `deleteAgent` resolved, without validating `registryRecordDeleted`. | **Fixed (operation disabled)** | `agents/src/t3LiveClient.ts:1069` refuses before any gate or SDK call; `agents/src/onboarding.ts:533` live path never calls T3 and never marks revoked; `agents/src/t3PilotAdmin.ts:1300` CLI `revoke` refuses. |
+| F-3 | Medium | `activity_verified` probes were a funding prerequisite although activity is correlation-only evidence. | **Fixed (requirement removed)** | `agents/src/t3PilotAdmin.ts:1011-1024` requires only a direct HTTP 403 `function_not_delegated` probe result. |
+| F-4 | Medium | SDK funding success could read as an independently verified ledger transfer. | **Fixed (kept unverified)** | `agents/src/t3PilotAdmin.ts:989`, `:1068`, `:1100` return and audit `ledgerVerification: "unverified"`; no ledger lookup is inferred. |
+
+### 21.1 F-1: atomic funding reservation
+
+- `fundAgent` in the live client now runs one `BEGIN IMMEDIATE` transaction that (1) consumes the `fund_agent` approval gate, (2) re-reads the agent row and refuses unless it is a live, `active` agent with `funded_base_units = 0`, (3) refuses if any funding intent for the agent exists in any status other than `failed`, and (4) inserts the operation row and the `intent_created` intent. SQLite serializes writers across connections and processes, so two competing funders cannot both reserve.
+- A refused reservation throws inside the transaction, so it rolls back: the gate stays unconsumed, no intent is written, and **no T3 call is made** (`funding_intent_unresolved`, HTTP 409).
+- Migration v5 recreates `idx_t3_funding_intents_active` over `intent_created`, `submitted`, `ambiguous`, `succeeded`, **and `completed`**. A completed funding therefore blocks every later attempt at the database level, not only in application code. Only `failed` (the safe pre-submit cancel of an `intent_created` intent) permits another attempt.
+- `submitted` and `ambiguous` remain unresolved and non-retryable; `confirm_funded` and `confirm_not_funded` stay disabled for them (Section 20). The `fundLiveAgent` precheck remains as an early refusal, but it is no longer the authority.
+- No in-memory mutex is relied on.
+
+### 21.2 F-2: live revocation disabled
+
+- `createLiveT3Client(...).revokeAgent` throws `live_revocation_disabled` (HTTP 503) before consuming any gate and never calls `sdk.deleteAgent`.
+- `revokeAgent` in onboarding (used by `POST /agent/revoke`) for a live agent makes no T3 call. An `active` or `grant_pending` agent is **locally deactivated** to `revoke_pending`; a `revoke_pending` agent stays `revoke_pending`. The response is HTTP 503 with `reason: "live_revocation_disabled"`, `revoked: false`, and the agent's status. It never returns `reused: true` or `alreadyRevoked`, so it cannot imply a deletion happened.
+- The operator CLI `revoke` command (`revokeLiveAgent`) throws `PilotStopError("live_revocation_disabled")` before any live or local change.
+- `confirm_deleted` reconciliation stays disabled (Section 20). `revoke_pending` means "locally deactivated, deletion unverified", never "deleted". Removing a live agent from T3 requires manual escalation outside T3 Terminal.
+- Mock revocation (the default demo backend) is unchanged: the mock contacts no T3 service.
+
+### 21.3 F-3 and F-4: activity and funding evidence limits
+
+- Activity logs cannot prove funding, deletion, or transaction settlement. Timestamps can skew across nodes and entries carry no operation id or amount. Activity is not consulted for funding eligibility, funding reconciliation, or revocation.
+- Funding eligibility now requires only that the latest `store` and `forget` probes returned a direct HTTP 403 `function_not_delegated` (`confirmed_denied`). This is an SDK response, not activity evidence, and is still not authoritative proof of the full grant policy.
+- A successful SDK `fund_agent` call is recorded as `ledgerVerification: "unverified"` in the response and audit log. No ledger lookup, balance inference, or activity inference is used to claim a verified transfer. Live funding must not be approved without authoritative transfer evidence.
+
+### 21.4 Tests (all T3 calls faked)
+
+`agents/test/t3StageC.test.ts` adds seven Stage C.2.5 tests: two SQLite connections racing to fund; a stale precheck after another process completed funding (including the database refusing a second intent); interruption before and after T3 submission with restart persistence; refused reservations making no T3 call; every live revocation path (onboarding, live client, HTTP, CLI) disabled, including `deleteAgent` results of `false`, `undefined`, partial objects, and `registryRecordDeleted: false/true`; and activity verification no longer gating funding. The old L-2 test, which asserted that live deletion could mark an agent revoked, was replaced because that behaviour is now forbidden. These are mocked tests, not live T3 validation.
+
+### 21.5 Live-operation readiness after Stage C.2.5
+
+| Operation | Decision | Reason |
+|---|---|---|
+| Agent creation | Unverified | Gated create-only path tested with fakes only. |
+| Agent funding | **Unverified; do not approve** | Atomic one-funding-per-agent reservation is local; SDK success is not an independently verified ledger transfer. |
+| Delegation | Unverified | No live T3 verification. |
+| Vault check | Unverified | No live T3 verification. |
+| Agent revocation | **Disabled** | No authoritative deletion evidence; every live path refuses and agents stay `revoke_pending`. |
+| Activity verification | Unverified, correlation only | Not used for funding, deletion, or settlement decisions. |
+
+Remaining limitations: local controls do not protect against a compromised host process; on Windows, POSIX mode 600 is not enforced on the local encryption key file or the SQLite database, so they rely on the user account and NTFS permissions (two demo API tests that assert mode 600 fail there and are left failing on purpose); live SDK payloads, ledger state and pagination remain unverified. No live pilot may start without a new independent review and explicit per-operation approval.

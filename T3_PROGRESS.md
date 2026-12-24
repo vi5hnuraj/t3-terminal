@@ -141,3 +141,16 @@ Full table and evidence: `T3_SECURITY_REVIEW.md` Section 11.
 ## Reproducible commands
 
 See `T3_TEST_PLAN.md` Section 4 (current Stage B) and Section 3.6 (historical 2026-12-21 session flow).
+
+## Stage C.2.5 critical security remediation (2026-12-24; local mocked tests only)
+
+Stage C.2.4 (independent read-only audit) found two issues Stage C.2.3 missed. Stage C.2.5 fixes them. Details and line references: `T3_SECURITY_REVIEW.md` Section 21.
+
+- **F-1 duplicate funding race (critical): fixed.** The live client reserves funding in one SQLite `BEGIN IMMEDIATE` transaction: gate consumption, agent status and funded-balance check, existing-intent check, and intent insert commit together or not at all. Migration v5 makes a `completed` intent block any further intent for the agent. A refused reservation makes no T3 call. No in-memory mutex is relied on.
+- **F-2 revocation not actually disabled (high): fixed by disabling.** Every live deletion path (HTTP `/agent/revoke`, onboarding `revokeAgent`, live client `revokeAgent`, operator CLI `revoke`) refuses with `live_revocation_disabled` and never calls the SDK. A resolved `deleteAgent` promise can no longer mark an agent revoked. Live agents are locally deactivated to `revoke_pending` and stay there; no `reused`/`alreadyRevoked` claim is returned.
+- **F-3 activity gating funding (medium): fixed.** `activity_verified` is no longer a funding prerequisite. Activity logs are correlation evidence only and cannot prove funding, deletion, or settlement.
+- **F-4 funding success not independently verified (medium): kept unverified.** SDK success is returned and audited as `ledgerVerification: "unverified"`. No ledger lookup is inferred from balances or activity.
+- **Also fixed (Windows):** the MCP server and the attester did not start because of a `file://` entrypoint comparison; `demo:local:*` could not spawn `pnpm`; and five package test scripts relied on shell glob expansion.
+- **Also added:** `skills/` with `paying-safely`, `disputing-fairly`, and `building-trust` for buyer agents.
+- **Readiness:** agent creation, funding, delegation, vault check, and activity verification are **Unverified**; agent revocation is **Disabled**. No live T3 operation is approved and the live pilot has not started.
+- **No live T3 or external operation occurred in Stage C.2.5.** All T3 calls in tests are faked.

@@ -98,8 +98,14 @@ in `my-t3n-app/` (see `T3_PROGRESS.md`); keys stay in `my-t3n-app/.env` (mode
 commands share `agents/.local-attester-key` (mode 600, git-ignored); production
 must set `T3_TERMINAL_ATTESTER_API_KEY`.
 
-**Stage C.2.3 status (2026-12-24):** Stage C.2.2 audit verdict was **NOT READY**;
-Stage C.2.3 fixes every actionable finding fail-closed in local code and tests.
+**Stage C.2.5 status (2026-12-24):** the independent Stage C.2.4 audit found a
+duplicate-funding race and a live revocation path that Stage C.2.3 missed.
+Stage C.2.5 fixes both in local code and mocked tests: funding is reserved in one
+SQLite `BEGIN IMMEDIATE` transaction and a completed funding blocks any further
+funding for that agent; **live revocation is disabled on every path** (HTTP, CLI,
+internal), so a resolved SDK delete call never marks an agent revoked. Activity
+logs no longer gate funding, and SDK funding success is reported as
+`ledgerVerification: "unverified"`.
 **No live T3 call, admin session init, creation, funding, grant, deletion, probe,
 check, or invocation has been made**, and the live pilot has not started. The
 **mock T3 client remains the default**. Live mode is fail-closed and requires an
@@ -115,10 +121,11 @@ Revocation listing preserves `unclassified` and fails closed on incomplete or
 inconsistent data. Raw `LiveOnboardingT3` was removed from `t3/dist`; legacy
 helpers always fail closed; the trusted agents package is the only intended
 live boundary. `my-t3n-app/quickstart.ts` is unsafe and requires two explicit
-flags before any SDK call. Tests: workspace 133/133 (agents 70, t3 10, sdk 21,
-cre 13, web 5, ens 5, x402-mw 5, erc8004 3, mcp 1), Foundry 21/21, build and
-typecheck exit 0. Read `T3_SECURITY_REVIEW.md` Sections 17–20 and
-`T3_TEST_PLAN.md` Sections 4–7. Package boundaries and approval gates are local
+flags before any SDK call. Tests (Windows 11): workspace 138 of 140 pass
+(agents 75/77, sdk 21, cre 13, t3 10, ens 5, web 5, x402-mw 5, erc8004 3, mcp 1),
+Foundry 21/21, build and typecheck exit 0. The 2 failures assert POSIX file mode
+600, which Windows does not enforce. Read `T3_SECURITY_REVIEW.md` Sections 17–21 and
+`T3_TEST_PLAN.md` Sections 4–8. Package boundaries and approval gates are local
 controls; they do not protect against a fully compromised host process. Public
 user testing and the live pilot are not approved yet. Live-operation readiness:
 creation, funding, delegation, vault check, and activity verification are
@@ -144,8 +151,10 @@ Unverified; revocation is Disabled.
 5. `POST /runs` (idempotency key required), `GET /runs/:runId/activity` (SSE),
    and `POST /runs/:runId/demo` run `honest`, `bad`, and `confidential` demos
    bound to the owner session.
-6. `POST /agent/revoke` revokes the wallet's agent. `POST /auth/logout` ends
-   the session.
+6. `POST /agent/revoke` revokes the wallet's **mock** agent. For a live agent it
+   is disabled: it makes no T3 call, returns 503 `live_revocation_disabled`, and
+   only deactivates the agent locally (`revoke_pending`, not deleted).
+   `POST /auth/logout` ends the session.
 
 ### Proofs and metrics
 
@@ -182,11 +191,12 @@ Unverified; revocation is Disabled.
     requires explicit pilot configuration and per-action approval gates; see
     `.env.example` and `T3_SECURITY_REVIEW.md` Sections 18–19. Live browser
     actions need an `x-t3-approval-nonce` header and are intended for the
-    operator workflow, not automatic UI follow-ups. Http routes and MCP child
-    processes cannot import raw SDK mutation helpers; the only exported bridge
-    requires a caller authorizer before every raw call.
-
-  service. Cost figures in the docs are estimates from earlier runs, not
+    operator workflow, not automatic UI follow-ups. HTTP routes and MCP child
+    processes cannot import raw SDK mutation helpers; no gated bridge is
+    exported.
+  - Activity logs cannot prove funding, deletion, or settlement. A successful SDK
+    funding call is not an independently verified ledger transfer.
+- Cost figures in the docs are estimates from earlier runs, not
   measured current costs (examples: admin session init about 400 credits per
   API process; one grant about 90.1 tenant credits; one check under about 1.25
   credits with exact cost unknown; per-agent usage `unknown`).
@@ -202,7 +212,7 @@ Unverified; revocation is Disabled.
   children.
 - Unresolved: unsigned local attestation, CRE forwarder/owner trust, unchanged
   escrow risks, attester evaluate replay/rate limits, live CRE/Arc testnet run,
-  no root Git repo, no root LICENSE.
+  no root LICENSE.
 
 ```bash
 # Current checks
