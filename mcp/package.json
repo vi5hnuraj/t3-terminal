@@ -1,0 +1,21 @@
+{
+  "name": "@t3-terminal/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "t3-terminal-mcp": "dist/server.js"
+  },
+  "scripts": {
+    "build": "pnpm --filter @t3-terminal/sdk build && tsc -p tsconfig.json",
+    "typecheck": "pnpm --filter @t3-terminal/sdk build && tsc -p tsconfig.json --noEmit",
+    "test": "pnpm --filter @t3-terminal/sdk build && tsc -p tsconfig.json && tsx test/*.test.ts",
+    "start": "tsx src/server.ts"
+  },
+  "dependencies": {
+    "@t3-terminal/sdk": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.29.0",
+    "viem": "2.52.2",
+    "zod": "4.4.3"
+  }
+}
