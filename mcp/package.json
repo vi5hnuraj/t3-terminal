@@ -9,7 +9,7 @@
   "scripts": {
     "build": "pnpm --filter @t3-terminal/sdk build && tsc -p tsconfig.json",
     "typecheck": "pnpm --filter @t3-terminal/sdk build && tsc -p tsconfig.json --noEmit",
-    "test": "pnpm --filter @t3-terminal/sdk build && tsc -p tsconfig.json && tsx test/*.test.ts",
+    "test": "pnpm --filter @t3-terminal/sdk build && tsc -p tsconfig.json && node --import tsx --test test/*.test.ts",
     "start": "tsx src/server.ts"
   },
   "dependencies": {

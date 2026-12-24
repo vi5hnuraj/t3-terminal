@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "pnpm --filter @t3-terminal/sdk build && tsc -p tsconfig.json && vite build",
-    "test": "pnpm --filter @t3-terminal/sdk build && tsx test/*.test.ts",
+    "test": "pnpm --filter @t3-terminal/sdk build && node --import tsx --test test/*.test.ts",
     "typecheck": "pnpm --filter @t3-terminal/sdk build && tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

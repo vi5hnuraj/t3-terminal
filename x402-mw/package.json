@@ -8,7 +8,7 @@
   "scripts": {
     "build": "pnpm --filter @t3-terminal/sdk build && tsc -p tsconfig.json",
     "typecheck": "pnpm --filter @t3-terminal/sdk build && tsc -p tsconfig.json --noEmit",
-    "test": "pnpm --filter @t3-terminal/sdk build && tsx test/*.test.ts"
+    "test": "pnpm --filter @t3-terminal/sdk build && node --import tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@t3-terminal/sdk": "workspace:*",
