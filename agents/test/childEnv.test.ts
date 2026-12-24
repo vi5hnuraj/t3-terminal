@@ -130,6 +130,21 @@ test("buildChildEnv copies only allowlisted keys", () => {
   }
 });
 
+test("buildChildEnv matches Windows variable names case-insensitively without admitting secrets", () => {
+  const source: NodeJS.ProcessEnv = {
+    Path: "C:\\bin",
+    SystemRoot: "C:\\Windows",
+    t3n_api_key: "DUMMY_LOWERCASE_SECRET",
+    Buyer_Private_Key: "DUMMY_MIXED_CASE_SECRET"
+  };
+  assert.deepEqual(buildChildEnv(source, MCP_CHILD_ENV_KEYS, "win32"), {
+    PATH: "C:\\bin",
+    SYSTEMROOT: "C:\\Windows"
+  });
+  // Other platforms still require an exact match.
+  assert.deepEqual(buildChildEnv(source, MCP_CHILD_ENV_KEYS, "linux"), {});
+});
+
 test("proc.start child process does not receive injected parent secrets", async () => {
   const saved: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries({ ...DUMMY_SECRETS, ...ALLOWED_VALUES })) {

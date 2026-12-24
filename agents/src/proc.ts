@@ -21,7 +21,10 @@ export function start(
   const child = spawn(command, args, {
     cwd: repoRoot,
     env: { ...buildChildEnv(process.env, inheritKeys), ...env },
-    stdio: ["ignore", "pipe", "pipe"]
+    stdio: ["ignore", "pipe", "pipe"],
+    // On Windows pnpm is a .cmd shim, which spawn can only run through a shell.
+    // Callers pass fixed arguments, never user input.
+    shell: process.platform === "win32" && command === "pnpm"
   });
   child.stderr?.on("data", (chunk: Buffer) => process.stderr.write(chunk));
   return child;
@@ -29,7 +32,13 @@ export function start(
 
 export async function stop(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null) return;
-  child.kill("SIGTERM");
+  if (process.platform === "win32" && child.pid !== undefined) {
+    // Killing the shell would orphan the service it started, so end the tree.
+    const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    killer.on("error", () => child.kill());
+  } else {
+    child.kill("SIGTERM");
+  }
   await Promise.race([
     once(child, "exit"),
     sleep(1_500).then(() => {

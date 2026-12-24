@@ -22,7 +22,16 @@ export const RUNTIME_ENV_KEYS: readonly string[] = [
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
   "NODE_ENV",
-  "FORCE_COLOR"
+  "FORCE_COLOR",
+  // Windows needs these to resolve and run programs. None hold secrets.
+  "SYSTEMROOT",
+  "SYSTEMDRIVE",
+  "WINDIR",
+  "COMSPEC",
+  "PATHEXT",
+  "USERPROFILE",
+  "APPDATA",
+  "LOCALAPPDATA"
 ];
 
 /**
@@ -71,14 +80,19 @@ export const SERVICE_CHILD_ENV_KEYS: readonly string[] = [
 
 export function buildChildEnv(
   source: NodeJS.ProcessEnv,
-  allowedKeys: readonly string[]
+  allowedKeys: readonly string[],
+  platform: NodeJS.Platform = process.platform
 ): Record<string, string> {
-  const allowed = new Set(allowedKeys);
+  // Windows variable names are case-insensitive ("Path", "SystemRoot"), so match
+  // them that way and emit the allowlisted spelling. Elsewhere, match exactly.
+  const normalize = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
+  const allowed = new Map(allowedKeys.map((key) => [normalize(key), key]));
   const result: Record<string, string> = {};
   for (const [key, value] of Object.entries(source)) {
     if (typeof value !== "string") continue;
-    if (!allowed.has(key)) continue;
-    result[key] = value;
+    const allowedKey = allowed.get(normalize(key));
+    if (allowedKey === undefined) continue;
+    result[allowedKey] = value;
   }
   return result;
 }
