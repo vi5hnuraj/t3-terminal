@@ -49,6 +49,9 @@ async function createHarness(options: HarnessOptions = {}) {
   const dir = options.dbPath ? undefined : await mkdtemp(join(tmpdir(), "t3-terminal-onboarding-"));
   const dbPath = options.dbPath ?? join(dir as string, "t3-terminal.sqlite");
   const db = openDb(dbPath);
+  // The app keeps its own connection, as in production. The harness opens it so
+  // close() can release it: Windows cannot delete a file with an open handle.
+  const appDb = openDb(dbPath);
   const t3 = options.t3 ?? createMockT3Client();
   const legacyEvents = options.legacyEvents ?? [];
   let clock = Date.parse("2026-12-23T12:00:00.000Z");
@@ -142,6 +145,7 @@ async function createHarness(options: HarnessOptions = {}) {
   const appOptions: DemoAppOptions = {
     config,
     dbPath,
+    db: appDb,
     t3,
     encryptionKey: TEST_KEY,
     now,
@@ -170,6 +174,7 @@ async function createHarness(options: HarnessOptions = {}) {
       return maxActiveRuns;
     },
     async close(removeDir = true) {
+      appDb.close();
       db.close();
       if (dir && removeDir) await rm(dir, { recursive: true, force: true });
     },
