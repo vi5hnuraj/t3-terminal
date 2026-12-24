@@ -330,7 +330,9 @@ function buildAttestation(input: {
   return keccak256(toBytes(JSON.stringify(input)));
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Compare resolved paths so the entrypoint check also matches on Windows,
+// where `file://${argv[1]}` never equals the file:/// import URL.
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const port = Number(process.env.T3_TERMINAL_ATTESTER_PORT ?? 8787);
   serve({ fetch: createAttesterApp().fetch, port });
   console.error(`attester listening on http://localhost:${port}`);

@@ -17,6 +17,8 @@ import {
   type Hex,
   type PaymentSigningOptions
 } from "@t3-terminal/sdk";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { createWalletClient, http, parseUnits } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
@@ -246,7 +248,9 @@ export async function main() {
   await server.connect(new StdioServerTransport());
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+// Compare resolved paths so the entrypoint check also matches on Windows,
+// where `file://${argv[1]}` never equals the file:/// import URL.
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   main().catch((error) => {
     console.error(error);
     process.exit(1);
