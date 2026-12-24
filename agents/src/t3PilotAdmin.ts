@@ -967,7 +967,14 @@ function activeFundingIntent(db: DatabaseSync, agentDid: string) {
   );
 }
 
-/** Fund only after both unfunded probes are confirmed denied and activity-verified. */
+/**
+ * Fund only after both unfunded probes returned a direct HTTP 403
+ * function_not_delegated denial. Activity logs are correlation evidence only
+ * and are not a funding prerequisite (Stage C.2.5 F-3). The authoritative
+ * one-funding-per-agent reservation happens atomically inside the live
+ * client (F-1). SDK success is recorded as UNVERIFIED (F-4): it is not an
+ * independently verified ledger transfer.
+ */
 export async function fundLiveAgent(
   deps: OnboardingDeps,
   input: {
@@ -975,7 +982,12 @@ export async function fundLiveAgent(
     amountBaseUnits: number;
     approvalNonce: string;
   }
-): Promise<{ seqNo: number; fundingIntentId: string; operationId: string }> {
+): Promise<{
+  seqNo: number;
+  fundingIntentId: string;
+  operationId: string;
+  ledgerVerification: "unverified";
+}> {
   const agent = requireLiveAgent(deps, input.agentDid, ["active"]);
   if (!deps.t3.fundAgent) throw new OnboardingError(503, "live T3 client is not available");
   const unresolved = activeFundingIntent(deps.db, agent.agent_did);
@@ -998,16 +1010,16 @@ export async function fundLiveAgent(
     );
   }
   for (const functionName of ["store", "forget"] as const) {
-    const latest = getRow<{ outcome: string; activity_verified: number }>(
+    const latest = getRow<{ outcome: string }>(
       deps.db,
-      "SELECT outcome, activity_verified FROM t3_probe_results WHERE agent_did = ? AND function_name = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+      "SELECT outcome FROM t3_probe_results WHERE agent_did = ? AND function_name = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
       agent.agent_did,
       functionName
     );
-    if (!latest || latest.outcome !== "confirmed_denied" || latest.activity_verified !== 1) {
+    if (!latest || latest.outcome !== "confirmed_denied") {
       throw new PilotStopError(
         "funding_prerequisite_missing",
-        `funding blocked: ${functionName} probe is not confirmed denied with verified activity`
+        `funding blocked: ${functionName} probe is not confirmed denied`
       );
     }
   }
@@ -1052,7 +1064,8 @@ export async function fundLiveAgent(
           amountBaseUnits: input.amountBaseUnits,
           seqNo: result.seqNo,
           fundingIntentId: result.fundingIntentId,
-          operationId: result.operationId
+          operationId: result.operationId,
+          ledgerVerification: "unverified"
         },
         now: deps.now()
       });
@@ -1083,7 +1096,8 @@ export async function fundLiveAgent(
   return {
     seqNo: result.seqNo,
     fundingIntentId: result.fundingIntentId,
-    operationId: result.operationId
+    operationId: result.operationId,
+    ledgerVerification: "unverified"
   };
 }
 
