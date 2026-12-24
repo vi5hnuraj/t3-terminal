@@ -9,6 +9,7 @@ import { loadConfig } from "./demoApi.js";
 import {
   grantCheckGateParams,
   createLiveT3Client,
+  LIVE_REVOCATION_DISABLED_MESSAGE,
   readContractVersionGateParams,
   reconcileRevokeGateParams,
   verifyGrantGateParams
@@ -39,7 +40,6 @@ import {
   getAgentByUser,
   provisionAgent,
   runAgentCheck,
-  revokeAgent,
   type AgentCheckResponse,
   type AgentRow,
   type OnboardingConfig,
@@ -60,7 +60,8 @@ export class PilotStopError extends Error {
       | "grant_evidence_missing"
       | "grant_evidence_invalid"
       | "operation_invalid"
-      | "activity_sequence_invalid",
+      | "activity_sequence_invalid"
+      | "live_revocation_disabled",
     message: string,
     readonly details: Record<string, unknown> = {}
   ) {
@@ -1278,17 +1279,15 @@ export async function verifyLiveCheckActivity(
   return { seqNo: match.seqNo, hash: match.hash };
 }
 
-/** One gated live revocation for an existing live agent row. */
+/**
+ * Live revocation is disabled (Stage C.2.5 F-2). The CLI path never calls the
+ * T3 SDK or consumes a gate; it refuses before any live or local change.
+ */
 export async function revokeLiveAgent(
-  deps: OnboardingDeps,
-  input: { agentDid: string; approvalNonce: string }
+  _deps: OnboardingDeps,
+  _input: { agentDid: string; approvalNonce: string }
 ): Promise<{ agentDid: string; status: AgentRow["status"] }> {
-  const agent = requireLiveAgent(deps, input.agentDid);
-  const result = await revokeAgent(deps, {
-    userIdHash: agent.user_id,
-    approvalNonce: input.approvalNonce
-  });
-  return { agentDid: result.agent.agentDid, status: result.agent.status };
+  throw new PilotStopError("live_revocation_disabled", LIVE_REVOCATION_DISABLED_MESSAGE);
 }
 
 export function listProvisionIntents(db: DatabaseSync): Array<{

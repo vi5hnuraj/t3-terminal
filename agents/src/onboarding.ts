@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { decryptSecret, encryptSecret, keyVersion } from "./crypto.js";
 import { getRow, runSql, tx, utcDay } from "./db.js";
 import { validateApprovalGate } from "./approvalGate.js";
-import { invokeCheckGateParams } from "./t3LiveClient.js";
+import { invokeCheckGateParams, LIVE_REVOCATION_DISABLED_MESSAGE } from "./t3LiveClient.js";
 import { appendMetricsEventV2, environmentKind } from "./metricsV2.js";
 import {
   safeT3ErrorDetails,
@@ -530,17 +530,39 @@ export async function revokeAgent(
     const row = getAgentByUser(db, input.userIdHash);
     if (!row) throw new OnboardingError(404, "no agent for this wallet");
     assertAgentBackendMatches(row, t3.kind);
-    if (row.status === "revoked") return { agent: publicAgent(row), reused: true };
-    if (isLive) {
-      if (!input.approvalNonce) {
-        throw new OnboardingError(403, "approval nonce is required for live revocation", {
-          reason: "approval_gate_required"
-        });
-      }
+    if (isLive || row.t3_backend === "live") {
+      // Stage C.2.5 F-2: live deletion is disabled. Never call T3, never mark
+      // revoked, never answer reused:true. An active or grant_pending agent is
+      // locally deactivated to revoke_pending; a revoke_pending agent stays so.
       if (config.protectedAgentDids.includes(row.agent_did)) {
         throw new OnboardingError(409, "protected T3 agent cannot be revoked by the pilot");
       }
+      let status = row.status;
+      if (row.status === "active" || row.status === "grant_pending") {
+        tx(db, () => {
+          const moved = runSql(
+            db,
+            "UPDATE agents SET status = 'revoke_pending', revoked_at = NULL WHERE agent_did = ? AND status IN ('active', 'grant_pending')",
+            row.agent_did
+          );
+          if (moved.changes === 1) {
+            status = "revoke_pending";
+            audit(db, {
+              userId: input.userIdHash,
+              action: "agent_revoke_pending",
+              details: { agentDid: row.agent_did, backend: "live", reason: "live_revocation_disabled" },
+              now: now()
+            });
+          }
+        });
+      }
+      throw new OnboardingError(503, LIVE_REVOCATION_DISABLED_MESSAGE, {
+        reason: "live_revocation_disabled",
+        agentStatus: status,
+        revoked: false
+      });
     }
+    if (row.status === "revoked") return { agent: publicAgent(row), reused: true };
     let credit: T3CreditReport;
     try {
       const result = await t3.revokeAgent({

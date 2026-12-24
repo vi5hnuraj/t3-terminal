@@ -27,6 +27,9 @@ import {
   type T3LiveProbeResult
 } from "./t3Client.js";
 
+export const LIVE_REVOCATION_DISABLED_MESSAGE =
+  "live T3 agent revocation is disabled: SDK 5.49.0 gives no authoritative deletion evidence, so a resolved deleteAgent call cannot mark an agent revoked; the agent stays revoke_pending (locally deactivated, not deleted) and needs manual escalation";
+
 class FundingReservationRefused extends Error {}
 
 /**
@@ -1063,53 +1066,12 @@ export function createLiveT3Client(options: LiveT3ClientOptions): T3Client {
       };
     },
 
-    async revokeAgent(input) {
-      if (!input.approvalNonce) {
-        throw liveClientError("approval nonce is required for a live T3 call", "approval_gate_required");
-      }
-      const params = revokeAgentGateParams({ orgDid: config.orgDid, agentDid: input.agentDid });
-      const consumed = gate({
-        nonce: input.approvalNonce,
-        operation: "revoke_agent",
-        targetDid: input.agentDid,
-        contract: config.vaultContract,
-        params
-      });
-      const opId = startOperation({
-        operation: "revoke_agent",
-        targetDid: input.agentDid,
-        contract: config.vaultContract,
-        gateId: consumed.gateId,
-        params,
-        agentDid: input.agentDid
-      });
-      let result: unknown;
-      try {
-        const sdk = await getSdk();
-        result = await sdk.deleteAgent({ orgDid: config.orgDid, agentDid: input.agentDid });
-      } catch (error) {
-        return fail(opId, error, "T3 agent revocation failed");
-      }
-      try {
-        tx(db, () => {
-          finishOperation(opId, {
-            status: "success",
-            outcome: "success",
-            metadata: result as Record<string, unknown>
-          });
-        });
-      } catch {
-        throw liveClientError(
-          "T3 revocation succeeded but the local operation record could not be saved; unresolved state needs operator reconciliation",
-          "revoke_reconciliation_required",
-          503
-        );
-      }
-      return {
-        credit: unknownCredit(),
-        operationId: opId,
-        approvalGateId: consumed.gateId
-      };
+    async revokeAgent(_input) {
+      // F-2 (Stage C.2.5): live deletion is disabled. A resolved deleteAgent
+      // promise is not authoritative deletion evidence (registryRecordDeleted
+      // and listAgents absence cannot be independently verified with SDK
+      // 5.49.0). No gate is consumed and the SDK is never called.
+      throw liveClientError(LIVE_REVOCATION_DISABLED_MESSAGE, "live_revocation_disabled", 503);
     },
 
     async invokeCheck(input) {
